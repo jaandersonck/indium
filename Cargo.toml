@@ -1,0 +1,12 @@
+[package]
+name = "harness"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros"] }
+openrouter-rs = "0.26.1"
+dotenv = "0.15.0"
+prompted = "0.2.8"
+serde = { version = "1.0.229", features = ["derive"] }
+schemars = "1.2.3"

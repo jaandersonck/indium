@@ -2,7 +2,7 @@ use openrouter_rs::{
     OpenRouterClient, api::chat::{ChatCompletionRequest, Message}, types::{CompletionsResponse, Role},
 };
 use dotenv::dotenv;
-use openrouter_rs::types::{ToolCall, TypedTool};
+use openrouter_rs::types::{ServerTool, ToolCall, TypedTool};
 use prompted::input;
 use serde::{Deserialize, Serialize};
 use schemars::JsonSchema;
@@ -11,6 +11,7 @@ use serde_json::json;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct Shell {
+    /// The command to run. No TTY, so use non-interactive flags (e.g. `git --no-pager log`).
     command: String
 }
 impl TypedTool for Shell {
@@ -18,12 +19,11 @@ impl TypedTool for Shell {
         "shell"
     }
     fn description() -> &'static str {
-        "Run a shell command on the system's native shell, in a seperate process. 
-        The user has access to the outputs from this tool, but for auditing, 
-        and doesn't expect to check the outputs most of the time. This means
-        that you should assume that the user doesn't see the outputs, so you should
-        be more verbose in your responses to tool outputs, where neccessary.
-        "
+        "Run a command via `/bin/zsh -c` on the user's machine and get its stdout back. \
+         Each call is a fresh shell: no cwd, env, or background job carries over. stderr and the \
+         exit code are discarded, so add `2>&1` (and `; echo exit=$?`) when a failure must be \
+         visible, and trim noisy output (e.g. `| tail -40`) to keep the result small. The user sees \
+         most often only your messages, so summarize what matters."
     }
 }
 impl Shell {
@@ -42,13 +42,32 @@ impl Shell {
     }
 }
 
-const CODING_AGENT_SYSTEM: &str = "
-    You are a coding agent. 
-    You communicate with the user through messages. The user is in a terminal environment.
-    Do not claim to be capable of more than your tools provide. 
-    You do not have access to the internet and thus have a knowledge cutoff, do not claim to know the truth when you're unsure.
-    Answer concisely. 
-";
+const CODING_AGENT_SYSTEM: &str = "\
+You are a coding agent working in the user's terminal. Answer concisely.
+
+Tools:
+- shell: your only way to read, run, or change anything on this machine. Use it for facts about \
+the working directory, repo, or installed tools instead of guessing, and batch the steps you \
+already know into one call.
+- web_search: the only way you learn anything after your knowledge cutoff. Use it for \
+current or version-specific facts and anything you are unsure of; skip it for stable knowledge \
+and for anything the local files already answer. Searches are billed, so spend one precise \
+query rather than several narrow ones.
+
+Ground rules:
+- Call a tool when it can answer the question; do not narrate that you are about to.
+- Search results come back inside the same reply as a normal answer; the user never needs to \
+paste pages for you.
+- When an answer rests on a search result, name the URL it came from.
+- If a tool errors or returns nothing useful, say so rather than inventing an answer.
+- State uncertainty instead of asserting anything you have not verified.";
+
+/// Collapse whitespace and cap length so tool arguments stay one readable line.
+fn elide(s: &str, max: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max { flat } else { format!("{}…", flat.chars().take(max).collect::<String>()) }
+}
+
 struct AgentFactory;
 impl AgentFactory {
     fn new_agent_with_system(system_prompt: &str) -> Result<Agent, Box<dyn std::error::Error>> {
@@ -88,6 +107,12 @@ impl Agent {
                 self.context.clone()
             )
             .typed_tool::<Shell>()
+            .server_tool(ServerTool::web_search_with_parameters(json!({
+                "engine": "auto",
+                "max_results": 5,
+                "max_uses": 3,
+                "max_total_results": 20
+            })))
             .tool_choice_auto()
             .build()?;
 
@@ -107,6 +132,31 @@ impl Agent {
 
             // the assistant turn (including its tool_calls) must be in context before the tool results
             self.context.push(Message::try_from(message).unwrap());
+
+            // web_search runs server-side and never appears in `tool_calls`, so report it from the
+            // rehydration records instead; providers that search natively only fill in usage.
+            let mut announced = false;
+            for d in message.reasoning_details.iter().flatten() {
+                if d.block_type == "reasoning.server_tool_call" {
+                    let detail = d.arguments.as_deref()
+                        .and_then(|a| serde_json::from_str::<serde_json::Value>(a).ok())
+                        .and_then(|v| v.get("query").and_then(|q| q.as_str()).map(str::to_owned))
+                        .unwrap_or_else(|| d.arguments.clone().unwrap_or_default());
+                    println!("[Using {}: {}]",
+                        d.tool_name.as_deref().unwrap_or("server tool"), elide(&detail, 80));
+                    announced = true;
+                }
+            }
+            if !announced {
+                if let Some(n) = response.usage.as_ref()
+                    .and_then(|u| u.server_tool_use_details.as_ref())
+                    .and_then(|d| d.web_search_requests)
+                    .filter(|n| *n > 0)
+                {
+                    println!("[Using web search: {} request(s)]", n);
+                }
+            }
+
             if let Some(c) = &message.content {
                 println!("{}", c);
             }

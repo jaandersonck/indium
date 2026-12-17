@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use schemars::JsonSchema;
 use std::process::Command;
 use serde_json::json;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct Shell {
@@ -83,6 +84,17 @@ impl AgentFactory {
     }
 }
 
+struct ToolDelta {
+    name: String,
+    input: String,
+    output: String,
+}
+
+struct AgentDelta {
+    message: Option<String>,
+    tool: Option<ToolDelta>,
+}
+
 struct Agent {
     context: Vec<Message>,
     client: OpenRouterClient
@@ -99,6 +111,14 @@ impl Agent {
         } else { json!({"error": "unknown_tool"}).to_string() }
     }
 
+    async fn start_turn(&mut self, message: Message) -> UnboundedReceiver<AgentDelta> {
+        let (tx, rx) = unbounded_channel();
+
+        self.push_to_server(message, tx).await;
+        
+        rx
+    }
+    
     /// Send the current context stack to the API
     async fn commit(&mut self) -> Result<CompletionsResponse, Box<dyn std::error::Error>> {
         let request = ChatCompletionRequest::builder()
@@ -121,7 +141,7 @@ impl Agent {
     }
 
     /// Push a user message, then run the agent loop until the model stops calling tools
-    async fn push_to_server(&mut self, message: Message) -> Result<(), Box<dyn std::error::Error>> {
+    async fn push_to_server(&mut self, message: Message, tx: UnboundedSender<AgentDelta>) -> Result<(), Box<dyn std::error::Error>> {
         self.context.push(message);
 
         const MAX_TURNS: usize = 50;
@@ -152,13 +172,13 @@ impl Agent {
                     .and_then(|u| u.server_tool_use_details.as_ref())
                     .and_then(|d| d.web_search_requests)
                     .filter(|n| *n > 0)
-                {
-                    println!("[Using web search: {} request(s)]", n);
+                {   
+                    // tx.send(AgentDelta {content: format!("[Using web search: {} request(s)]", n).to_owned()});
                 }
             }
 
             if let Some(c) = &message.content {
-                println!("{}", c);
+                tx.send(AgentDelta {message: Some(format!("{}", c).to_owned()), tool: None});
             }
 
             let calls = match choice.tool_calls() {
@@ -168,8 +188,16 @@ impl Agent {
 
             // dispatch every tool call before the next commit
             for c in calls {
-                println!("[Using {}]", c.name());
                 let out = self.dispatch(c);
+
+                let tool_delta = ToolDelta {
+                    name: c.name().to_owned(),
+                    input: c.arguments_json().to_owned(),
+                    output: out.clone(),
+                };
+
+                tx.send(AgentDelta {message: None, tool: Some(tool_delta)});
+                
                 self.context.push(Message::tool_response(c.id(), out));
             }
             // all above calls and responses will now be committed, so the agent can decide whether to 
@@ -189,7 +217,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let user_input: String = input!();
         if user_input == "" { continue; } 
-        
-        agent.push_to_server(Message::new(Role::User, user_input)).await?;
+
+        let mut rx = agent.start_turn(Message::new(Role::User, user_input)).await;
+
+        while let Some(d) = rx.recv().await {
+            if let Some(m) = d.message {
+                println!("{}", m)
+            }
+
+            if let Some(t) = d.tool {
+                println!("Tool use: {}", t.name);
+                println!("Tool use: {}", t.input);
+                println!("Tool use: {}", t.output);
+            }
+        }
     }
 }

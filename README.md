@@ -1,5 +1,5 @@
 # indium
-indium is a lightweight coding harness written in rust, primarily to get my hands dirty with programming agents.
+indium is a lightweight agent harness written in rust. my goal with this project is to get my hands dirty with programming agents; to make an extensible and programmatic api for both interactive and autonomous use.
 
 ## features
 indium is intentionally lightweight, but also still a work in progress. it currently has two hardcoded tools:

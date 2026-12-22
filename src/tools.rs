@@ -32,28 +32,18 @@ impl AgentTool for Shell {
 
         if let Some(command) = v.get("command").and_then(|c| c.as_str()) {
             // "macos"   (also "linux", "windows", "ios", "android", …)
-            let mut proc = match std::env::consts::OS {
-                "macos" => {
-                    let mut p = process::Command::new("/bin/zsh");
-                    p.arg("-c");
-                    p
-                }
-                "windows" => {
-                    let mut p = process::Command::new("cmd.exe");
-                    p.arg("/c");
-                    p
-                }
-                "linux" => {
-                    let mut p = process::Command::new("/bin/sh");
-                    p.arg("-c");
-                    p
-                }
+            let sh = match std::env::consts::OS {
+                "macos" => "/bin/zsh",
+                "linux" => "/bin/bash",
+                "windows" => "cmd.exe",
                 _ => {
                     return json!({"error": "unsupported platform"}).to_string()
                 }
             };
-
-            proc.arg(command);
+            let flag = if std::env::consts::OS == "windows" { "/c" } else { "-c" };
+            
+            let mut proc = process::Command::new(sh);
+            proc.arg(flag).arg(command);
 
             match proc.output() {
                 Ok(out) => {

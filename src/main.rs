@@ -2,8 +2,9 @@ use dotenv::dotenv;
 use prompted::input;
 use tokio::sync::mpsc::{unbounded_channel};
 use std::sync::Arc;
-use indium::indium::{ChatAgent, SummaryAgent, AgentDelta};
-use indium::tools::{Shell};
+use indium::indium::{ChatAgent, SummaryAgent};
+use indium::types::AgentDelta;
+use indium::tools::{ExaSearch, Shell};
 use indium::or::OpenRouterAgentDataAccess;
 
 #[tokio::main]
@@ -18,7 +19,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     );
     chat_agent.add_tool(Arc::new(Shell));
-    // chat_agent.add_tool(Arc::new(ExaSearch));
+    // without a key the tool is never offered, so the model can't call something that must fail
+    if let Ok(key) = std::env::var("EXA_API_KEY") {
+        chat_agent.add_tool(Arc::new(ExaSearch::new(key)));
+    }
 
     let mut s = SummaryAgent::new(Box::new(
         OpenRouterAgentDataAccess::new(

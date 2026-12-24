@@ -1,5 +1,5 @@
 /// Implementation of the Agent Architecture on the OpenRouter Completions API (OpenAI style)
-use crate::indium::{
+use crate::types::{
     self, AgentDataAccess, AgentError, AgentMessage, AgentResponse, AgentTool, AgentToolCall,
     AgentUsage, FinishReason, FunctionCall,
 };
@@ -11,23 +11,23 @@ use openrouter_rs::{
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-impl From<indium::Role> for or::Role {
-    fn from(value: indium::Role) -> Self {
+impl From<types::Role> for or::Role {
+    fn from(value: types::Role) -> Self {
         match value {
-            indium::Role::System => or::Role::System,
-            indium::Role::Developer => or::Role::Developer,
-            indium::Role::User => or::Role::User,
-            indium::Role::Assistant => or::Role::Assistant,
-            indium::Role::Tool => or::Role::Tool,
-            indium::Role::Other(value) => or::Role::Other(value),
+            types::Role::System => or::Role::System,
+            types::Role::Developer => or::Role::Developer,
+            types::Role::User => or::Role::User,
+            types::Role::Assistant => or::Role::Assistant,
+            types::Role::Tool => or::Role::Tool,
+            types::Role::Other(value) => or::Role::Other(value),
         }
     }
 }
 
-impl From<or::Role> for indium::Role {
+impl From<or::Role> for types::Role {
     fn from(value: or::Role) -> Self {
         // or::Role is #[non_exhaustive]; its wire string is the stable contract.
-        indium::Role::from(value.as_str())
+        types::Role::from(value.as_str())
     }
 }
 
@@ -122,8 +122,8 @@ impl From<or::Message> for AgentMessage {
             role: value
                 .role
                 .as_deref()
-                .map(indium::Role::from)
-                .unwrap_or(indium::Role::Assistant),
+                .map(types::Role::from)
+                .unwrap_or(types::Role::Assistant),
             content: value.content,
             name: value.name,
             tool_call_id: None,
@@ -278,7 +278,7 @@ impl AgentDataAccess for OpenRouterAgentDataAccess {
         Ok(rx)
     }
 
-    fn add_tool(&mut self, tool: Arc<dyn indium::AgentTool>) {
+    fn add_tool(&mut self, tool: Arc<dyn types::AgentTool>) {
         // Moves the tool into a new Arc allocation (which also holds the refcounts); once per tool.
         self.tools.push(tool);
     }

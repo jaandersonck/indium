@@ -1,6 +1,5 @@
 use tokio::sync::mpsc;
 use std::sync::Arc;
-/// adapted from openrouter-rs
 use serde_json::json;
 
 pub struct Agent;
@@ -204,10 +203,8 @@ impl From<&str> for Role {
 struct SimpleToolExecutor;
 impl ToolExecutor for SimpleToolExecutor {
     fn execute(&self, tool_call: &AgentToolCall, tools: &Vec<Arc<dyn AgentTool>>) -> String {
-        println!("length of tool list {}", tools.len());
         for i in 0..tools.len() {
             let tool = &tools[i].as_ref();
-            println!("attempted tool name: {}", tool_call.function.name);
             if tool.name() == tool_call.function.name {
                 return tool.execute(&tool_call.function.arguments);
             }
@@ -216,16 +213,17 @@ impl ToolExecutor for SimpleToolExecutor {
     }
 }
 
+/// Disposable one-turn text manipulation
 pub struct SummaryAgent {
     data_access: Box<dyn AgentDataAccess>,
-    context: Vec<AgentMessage>,
+    context: Vec<AgentMessage>
 }
 impl SummaryAgent {
     pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
         Self {
             data_access: data_access,
             context: vec![
-                AgentMessage::new(Role::System, "You are a summary agent. Given an input, provide a summary of the given operation in 5-8 words. No other output ever.")
+                AgentMessage::new(Role::System, "You are a summary agent. Given an input, provide a summary of the given operation in 5-8 words. No other output ever."),
             ]
         }
     }
@@ -238,6 +236,7 @@ impl SummaryAgent {
     }
 }
 
+/// Agent with a tool loop, for interaction with the user
 pub struct ChatAgent {
     data_access: Box<dyn AgentDataAccess>,
     context: Vec<AgentMessage>,
@@ -291,7 +290,7 @@ impl ChatAgent {
             // dispatch every tool call before the next commit
             for call in tool_calls {
                 let out = self.tool_executor.execute(&call, &self.tools);
-
+                
                 let tool_delta = ToolDelta {
                     name: call.function.name.to_owned(),
                     input: call.function.arguments.to_owned(),

@@ -219,15 +219,17 @@ impl TryFrom<or::CompletionsResponse> for AgentResponse {
 pub struct OpenRouterAgentDataAccess {
     client: OpenRouterClient,
     tools: Vec<Arc<dyn AgentTool>>,
+    model: String
 }
 impl OpenRouterAgentDataAccess {
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(api_key: String, model: &str) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(OpenRouterAgentDataAccess {
             client: OpenRouterClient::builder()
-                .api_key(std::env::var("OPENROUTER_API_KEY")?)
+                .api_key(api_key)
                 .build()?,
-
+            
             tools: vec![],
+            model: model.to_string(),
         })
     }
 }
@@ -239,7 +241,7 @@ impl OpenRouterAgentDataAccess {
         tx: mpsc::UnboundedSender<AgentResponse>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let request = ChatCompletionRequest::builder()
-            .model(std::env::var("OPENROUTER_MODEL").unwrap())
+            .model(&self.model)
             .messages(context.iter().map(|x| x.clone().into()).collect())
             .tools(self.tools.iter().map(|b| {
                 let t = b.as_ref();

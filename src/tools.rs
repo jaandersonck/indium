@@ -1,13 +1,25 @@
 use serde::{Serialize, Deserialize};
 use serde_json::json;
+use tokio::sync::mpsc::unbounded_channel;
 use std::process;
 
 use crate::indium::AgentTool;
 use schemars::JsonSchema;
 
+// Arguments the model sends to the `shell` tool.
+// This struct is the single source of truth: `Shell::parameters` derives the JSON Schema
+// from it and `Shell::execute` parses into it, so the two can't drift apart.
+// `///` doc comments inside become the schema's `description`s, i.e. what the model reads,
+// so the notes here are plain `//` to keep them out of the schema.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)] // emits "additionalProperties": false; rejects misspelled keys
+pub struct ShellArgs {
+    /// The command line to run, in the syntax of the machine's native shell
+    /// (zsh on macOS, bash on Linux, cmd.exe on Windows).
+    pub command: String,
+}
 
-/// Shell
+/// Shell tool. Holds no per-call state; arguments arrive as `ShellArgs`.
 pub struct Shell;
 impl AgentTool for Shell {
     fn name(&self) -> &str {
@@ -20,45 +32,38 @@ impl AgentTool for Shell {
          most often only your messages, so summarize what matters."
     }
     fn parameters(&self) -> serde_json::Value {
-        serde_json::to_value(schemars::schema_for!(Shell)).unwrap_or(serde_json::Value::Null)
+        serde_json::to_value(schemars::schema_for!(ShellArgs)).unwrap_or(serde_json::Value::Null)
     }
 
-    /// testing implementation of serde deseralization into the object, decoupled from openrouter
     fn execute(&self, arguments: &str) -> String {
-        let v: serde_json::Value = match serde_json::from_str(arguments) {
-            Ok(v) => v,
+        // A malformed call goes back to the model as the tool result, so it can retry.
+        let args: ShellArgs = match serde_json::from_str(arguments) {
+            Ok(args) => args,
             Err(e) => return json!({"error": format!("invalid arguments: {e}")}).to_string(),
         };
-
-        if let Some(command) = v.get("command").and_then(|c| c.as_str()) {
-            // "macos"   (also "linux", "windows", "ios", "android", …)
-            let sh = match std::env::consts::OS {
-                "macos" => "/bin/zsh",
-                "linux" => "/bin/bash",
-                "windows" => "cmd.exe",
-                _ => {
-                    return json!({"error": "unsupported platform"}).to_string()
-                }
-            };
-            let flag = if std::env::consts::OS == "windows" { "/c" } else { "-c" };
-            
-            let mut proc = process::Command::new(sh);
-            proc.arg(flag).arg(command);
-
-            match proc.output() {
-                Ok(out) => {
-                    return json!({
-                        "code": out.status.code().unwrap(),
-                        "stdout": String::from_utf8_lossy(&out.stdout),
-                        "stderr": String::from_utf8_lossy(&out.stderr),
-                    }
-                    ).to_string()
-                }
-                Err(e) => {
-                    return json!({"error": e.to_string()}).to_string()
-                }
+        // "macos"   (also "linux", "windows", "ios", "android", …)
+        let sh = match std::env::consts::OS {
+            "macos" => "/bin/zsh",
+            "linux" => "/bin/bash",
+            "windows" => "cmd.exe",
+            _ => {
+                return json!({"error": "unsupported platform"}).to_string()
             }
-        }        
-        return json!({"error": "argument 'command' not found"}).to_string()
+        };
+        let flag = if std::env::consts::OS == "windows" { "/c" } else { "-c" };
+
+        let mut proc = process::Command::new(sh);
+        proc.arg(flag).arg(args.command);
+        
+        match proc.output() {
+            Ok(out) => json!({
+                // None (-> null) if the process was killed by a signal; unwrap would panic here.
+                "code": out.status.code(),
+                "stdout": String::from_utf8_lossy(&out.stdout),
+                "stderr": String::from_utf8_lossy(&out.stderr),
+            })
+            .to_string(),
+            Err(e) => json!({"error": e.to_string()}).to_string(),
+        }
     }
 }

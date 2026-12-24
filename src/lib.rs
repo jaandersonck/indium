@@ -1,3 +1,3 @@
-pub mod or_agent;
+pub mod or;
 pub mod indium;
 pub mod tools;

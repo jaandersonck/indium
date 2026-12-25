@@ -2,7 +2,7 @@ use dotenv::dotenv;
 use prompted::input;
 use tokio::sync::mpsc::{unbounded_channel};
 use std::sync::Arc;
-use indium::indium::{ChatAgent, SummaryAgent};
+use indium::agent::{ChatAgent, SummaryAgent};
 use indium::types::AgentDelta;
 use indium::tools::{ExaSearch, Shell};
 use indium::or::OpenRouterAgentDataAccess;

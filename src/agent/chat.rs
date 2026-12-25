@@ -43,7 +43,7 @@ pub struct ChatAgent {
     tool_executor: Box<dyn ToolExecutor>
 }
 impl ChatAgent {
-    /// initialize a ChatAgent with the CODING_SYSTEM_PROMPT -- for testing
+    /// Initialize a ChatAgent with the default system prompt
     pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
         ChatAgent {
             data_access: data_access,
@@ -55,9 +55,11 @@ impl ChatAgent {
             tool_executor: Box::new(SimpleToolExecutor{}),
         }
     }
-    
+
+    /// Add a tool to make it available to the underlying agent.
     pub fn add_tool(&mut self, tool: Arc<dyn AgentTool>) {
         // what are we doing here?
+        // why?
         self.tools.push(tool.clone());
         self.data_access.add_tool(tool.clone());
     }
@@ -126,24 +128,8 @@ impl ChatAgent {
         Err("Exceeded turn limit before answering.".into())
     }
     
-    /// Append a user message to the context without committing.
+    /// Push a User message to the context stack without committing.
     pub fn push_user(&mut self, message: String) {
         self.context.push(AgentMessage::new(Role::User, message));
-    }
-
-    /// Start an agent turn, returning a receiver and a join handle immediately.
-    /// Note: ownership of self is moved into the task, which is why it is returned at finish.
-    pub async fn start_turn(mut self, message: String) -> 
-    (mpsc::UnboundedReceiver<AgentDelta>, JoinHandle<(Self, Result<(), AgentError>)>) {
-        let (delta_tx, delta_rx) = mpsc::unbounded_channel::<AgentDelta>();
-        self.push_user(message);
-
-        let handle = tokio::spawn(async move {
-            let result = self.agent_loop(delta_tx).await.map_err(|e| {
-                AgentError::Backend(e.to_string())
-            });
-            (self, result)
-        });
-        return (delta_rx, handle)
     }
 }

@@ -19,10 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     );
     chat_agent.add_tool(Arc::new(Shell));
-    // without a key the tool is never offered, so the model can't call something that must fail
-    if let Ok(key) = std::env::var("EXA_API_KEY") {
-        chat_agent.add_tool(Arc::new(ExaSearch::new(key)));
-    }
+    chat_agent.add_tool(Arc::new(ExaSearch::new(std::env::var("EXA_API_KEY").unwrap())));
 
     let mut s = SummaryAgent::new(Box::new(
         OpenRouterAgentDataAccess::new(
@@ -41,10 +38,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (tx, mut rx) = unbounded_channel::<AgentDelta>();
         chat_agent.push_user(user_input);
 
-        
-        
-        // the rx is active until all senders are dropped ie when they naturally go out of scope
         let printer = async {
+            // This rx is active until all senders go out of scope
+            // in which case control is returned to the user
             while let Some(d) = rx.recv().await {
                 if let Some(m) = d.message {
                     println!("{}", m)
@@ -54,13 +50,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Tool use: {}", t.name);
                     // messy and blocking?? think this is blocking because of the await.
                     println!("{}", s.summary(format!("input: {} \n output: {}", t.input, t.output)).await);
-                    // println!("Tool use: {}", t.input);
-                    // println!("Tool use: {}", t.output);
                 }
             }
         };
 
-        // Allow both tasks to run concurrently
+        // Run the agent loop and the printer concurrently
         tokio::join!(chat_agent.agent_loop(tx), printer);
     }
 }

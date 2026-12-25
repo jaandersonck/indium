@@ -1,9 +1,9 @@
-use tokio::sync::mpsc;
-use std::sync::Arc;
+use tokio::{sync::mpsc, task::JoinHandle};
+use std::{error::Error, sync::Arc};
 use serde_json::json;
 use crate::types::{
     AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentTool, AgentToolCall, BoxFuture,
-    Role, ToolDelta, ToolExecutor,
+    Role, ToolDelta, ToolExecutor, AgentError
 };
 
 pub struct Agent;
@@ -106,11 +106,12 @@ impl ChatAgent {
     }
     
     /// Run the agent loop with the current context. 
-    /// Send `AgentDelta`s through tx
+    /// Send `AgentDelta`s through `tx`. `AgentDelta` is
+    /// the output boundary datatype for responses.
     /// 
-    /// Precondition:
-    /// Latest message in the context stack prompts a response i.e. not an Assistant message
-    pub async fn agent_loop(&mut self, tx: mpsc::UnboundedSender<AgentDelta>) {
+    /// Assumption:
+    /// Latest message in the stack prompts a response, i.e. is not an Assistant message
+    pub async fn agent_loop(&mut self, tx: mpsc::UnboundedSender<AgentDelta>) -> Result<(), Box<dyn Error>> {
         for _ in 0..self.config.max_turns {
             let response = self.data_access.commit(self.context.clone()).unwrap().recv().await.unwrap();
             let message = &response.message;
@@ -119,13 +120,21 @@ impl ChatAgent {
             self.context.push(message.clone());
 
             if let Some(c) = &message.content {
-                tx.send(AgentDelta {message: Some(format!("{}", c).to_owned()), tool: None});
+                let res = tx.send(AgentDelta {message: Some(format!("{}", c).to_owned()), tool: None});
+
+                match res {
+                    Err(e) => {
+                        return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
+                    }, 
+                    _ => {}
+                }
             }
 
             let tool_calls = response.message.tool_calls;
             if tool_calls.len() == 0 {
-                // implicitly, the trasmission channel goes out of scope here
-                return
+                // this function is the only holder of a transmitter on the channel,
+                // and it goes out of scope here, handing control back to the user.
+                return Ok(())
             }
 
             // dispatch every tool call before the next commit
@@ -143,32 +152,42 @@ impl ChatAgent {
                     output: out.clone(),
                 };
 
-                tx.send(AgentDelta {message: None, tool: Some(tool_delta)});
+                let res = tx.send(AgentDelta {message: None, tool: Some(tool_delta)});
+
+                match res {
+                    Err(e) => {
+                        return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
+                    }, 
+                    _ => {}
+                }
 
                 self.context.push(AgentMessage::tool_response(&call, out));
             }
-            // all above calls and responses will now be committed, so the agent can decide whether to 
-            // make more calls
+            // calls and their responses will be committed in the next iteration, giving opportunity for 
+            // reaction to these responses, or handing control back to the user
         }
-        println!("exceeded turn limit before answering.");
-        return
-        // Err("Exceeded turn limit before answering.".into())
+        Err("Exceeded turn limit before answering.".into())
     }
     
-    /// Append a user message to the context without running the loop.
+    /// Append a user message to the context without committing.
     pub fn push_user(&mut self, message: String) {
         self.context.push(AgentMessage::new(Role::User, message));
     }
 
-    /// Note: this awaits the entire agent loop before returning the receiver, so every delta
-    /// is buffered and arrives at once. For streaming output use `push_user` + `agent_loop`
-    /// polled alongside the receiver (e.g. `tokio::join!`).
-    pub async fn start_turn(&mut self, message: String) -> mpsc::UnboundedReceiver<AgentDelta> {
-        let (otx, orx) = mpsc::unbounded_channel::<AgentDelta>();
-        self.context.push(AgentMessage::new(Role::User, message));
-        self.agent_loop(otx).await;
+    /// Start an agent turn, returning a receiver and a join handle immediately.
+    /// Note: ownership of self is moved into the task, which is why it is returned at finish.
+    pub async fn start_turn(mut self, message: String) -> 
+    (mpsc::UnboundedReceiver<AgentDelta>, JoinHandle<(Self, Result<(), AgentError>)>) {
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel::<AgentDelta>();
+        self.push_user(message);
 
-        orx
+        let handle = tokio::spawn(async move {
+            let result = self.agent_loop(delta_tx).await.map_err(|e| {
+                AgentError::Backend(e.to_string())
+            });
+            (self, result)
+        });
+        return (delta_rx, handle)
     }
 }
 

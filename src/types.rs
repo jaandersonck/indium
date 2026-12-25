@@ -93,7 +93,7 @@ pub struct AgentToolCall {
     pub index: Option<u32>,
 }
 
-pub trait ToolExecutor {
+pub trait ToolExecutor: Send {
     /// Delegate a tool call to the respective tool, pass on the Future, not trying to unwrap it here.
     fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a Vec<Arc<dyn AgentTool>>) -> BoxFuture<'a, String>;
 }
@@ -143,7 +143,7 @@ impl AgentResponse {
     }
 }
 
-pub trait AgentDataAccess {
+pub trait AgentDataAccess: Send {
     fn commit(&mut self, context: Vec<AgentMessage>) -> Result<mpsc::UnboundedReceiver<AgentResponse>, Box<dyn std::error::Error>>;
     fn add_tool(&mut self, tool: Arc<dyn AgentTool>);
 }

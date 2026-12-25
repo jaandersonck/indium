@@ -1,12 +1,10 @@
-use tokio::{sync::mpsc, task::JoinHandle};
-use std::{error::Error, sync::Arc};
-use serde_json::json;
+use super::executor::SimpleToolExecutor;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentTool, AgentToolCall, BoxFuture,
-    Role, ToolDelta, ToolExecutor, AgentError
+    AgentConfig, AgentDataAccess, AgentDelta, AgentError, AgentMessage, AgentTool, Role, ToolDelta,
+    ToolExecutor,
 };
-
-pub struct Agent;
+use std::{error::Error, sync::Arc};
+use tokio::{sync::mpsc, task::JoinHandle};
 
 const CODING_AGENT_SYSTEM: &str = "\
 You are a coding agent working in the user's terminal. Carry each request through to a finished, \
@@ -35,47 +33,6 @@ not render markdown.
 - The user does not see raw tool output, so include the parts that matter.
 - Give the URL for any claim that came from a search result.
 - Never invent output, file contents, or sources. Say what you have not verified.";
-
-struct SimpleToolExecutor;
-impl ToolExecutor for SimpleToolExecutor {
-    /// Delegate a tool call to the corresponding tool and return the Future yielded by its execution. 
-    /// Some upstream function receives and unwraps this future, unwrapping/receipt of the result
-    /// does not exist here.
-    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a Vec<Arc<dyn AgentTool>>) ->  BoxFuture<'a, String> {
-        for i in 0..tools.len() {
-            let tool = &tools[i].as_ref();
-            if tool.name() == tool_call.function.name {
-                return tool.execute(&tool_call.function.arguments);
-            }
-        }
-        return Box::pin(async move {
-            json!({"error":"unknown_tool"}).to_string()
-        })  
-    }
-}
-
-/// Disposable one-turn text manipulation
-pub struct SummaryAgent {
-    data_access: Box<dyn AgentDataAccess>,
-    context: Vec<AgentMessage>
-}
-impl SummaryAgent {
-    pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
-        Self {
-            data_access: data_access,
-            context: vec![
-                AgentMessage::new(Role::System, "You are a summary agent. Given an input, provide a summary of the given operation in 5-8 words. No other output ever."),
-            ]
-        }
-    }
-
-    pub async fn summary(&mut self, message: String) -> String {
-        self.context.push(AgentMessage::new(Role::User, message));
-        
-        let response = self.data_access.commit(self.context.clone()).unwrap().recv().await.unwrap();
-        response.message.content.unwrap()
-    }
-}
 
 /// Agent with a tool loop, for interaction with the user
 pub struct ChatAgent {
@@ -190,6 +147,3 @@ impl ChatAgent {
         return (delta_rx, handle)
     }
 }
-
-
-

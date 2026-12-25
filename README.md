@@ -1,15 +1,20 @@
 # indium
-indium is a lightweight coding harness written in rust, primarily to get my hands dirty with programming agents.
+indium is a lightweight agent harness written in Rust.
+
+the goal is to make a programmatic interface for creating agents, and the primary product is a tui coding agent.
 
 ## features
-indium currently only has a shell tool
+indium currently has a builtin shell tool, and web search with exa.ai
+
+tools can be designed and injected with minimal overhead, see above mentioned tools' implementations in tools.rs
 
 ## running on your machine
 populate a `.env` file with:
 
 ```
-OPENROUTER_API_KEY=sk-or-...
-OPENROUTER_MODEL=deepseek/deepseek-v4.1-flash-1214
+OPENROUTER_API_KEY=...
+OPENROUTER_MODEL=any llm
+EXA_API_KEY=...
 ```
 
 then:

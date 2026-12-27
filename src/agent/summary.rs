@@ -8,7 +8,7 @@ pub struct SummaryAgent {
 impl SummaryAgent {
     pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
         Self {
-            data_access: data_access,
+            data_access,
             context: vec![
                 AgentMessage::new(Role::System, "You are a summary agent. Given an input, provide a summary of the given operation in 5-8 words. No other output ever."),
             ]

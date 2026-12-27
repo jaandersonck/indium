@@ -1,10 +1,10 @@
 use super::executor::SimpleToolExecutor;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentError, AgentMessage, AgentTool, Role, ToolDelta,
+    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentTool, Role,
     ToolExecutor,
 };
 use std::{error::Error, sync::Arc};
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{sync::mpsc};
 
 const CODING_AGENT_SYSTEM: &str = "\
 You are a coding agent working in the user's terminal. Carry each request through to a finished, \
@@ -46,7 +46,7 @@ impl ChatAgent {
     /// Initialize a ChatAgent with the default system prompt
     pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
         ChatAgent {
-            data_access: data_access,
+            data_access,
             context: vec![
                 AgentMessage::new(Role::System, CODING_AGENT_SYSTEM)
             ],
@@ -78,21 +78,15 @@ impl ChatAgent {
             // the assistant turn (including its tool_calls) must be in context before the tool results
             self.context.push(message.clone());
 
-            if let Some(c) = &message.content {
-                let res = tx.send(AgentDelta {message: Some(format!("{}", c).to_owned()), tool: None});
-
-                match res {
-                    Err(e) => {
-                        return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
-                    }, 
-                    _ => {}
-                }
+            // If there's message content, send it.
+            if  let Some(c) = &message.content && 
+                let Err(e) = tx.send(AgentDelta::Message { contents: c.clone() }) {
+                return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
             }
 
             let tool_calls = response.message.tool_calls;
-            if tool_calls.len() == 0 {
-                // this function is the only holder of a transmitter on the channel,
-                // and it goes out of scope here, handing control back to the user.
+            if tool_calls.is_empty() {
+                // Channel closes here
                 return Ok(())
             }
 
@@ -105,19 +99,15 @@ impl ChatAgent {
                 // could be implemented using this asynchronous architecture. 
                 let out = self.tool_executor.execute(&call, &self.tools).await;
                 
-                let tool_delta = ToolDelta {
+                let delta = AgentDelta::ToolUse {
                     name: call.function.name.to_owned(),
                     input: call.function.arguments.to_owned(),
                     output: out.clone(),
                 };
 
-                let res = tx.send(AgentDelta {message: None, tool: Some(tool_delta)});
 
-                match res {
-                    Err(e) => {
-                        return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
-                    }, 
-                    _ => {}
+                if let Err(e) = tx.send(delta) {
+                    return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
                 }
 
                 self.context.push(AgentMessage::tool_response(&call, out));

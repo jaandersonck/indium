@@ -1,13 +1,7 @@
 use crate::{agent::ChatAgent, types::AgentDelta};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use std::collections::VecDeque;
+use tokio::sync::{mpsc::{self, UnboundedReceiver, UnboundedSender}, oneshot};
 
-/// Implemented by anything that wants to be told when the chat state changes.
-/// Lives with the controller so that views depend on it, and never the reverse.
-pub trait ChatActionListener {
-    fn update_view(&self, state: ChatState) -> Result<(), std::io::Error>;
-}
-
-/// Object responsible for trasmission and storage of state
 pub struct StatePublisher {
     state: ChatState,
     tx: UnboundedSender<ChatState>,
@@ -42,67 +36,99 @@ impl ChatController {
         (controller, event_tx, state_rx)
     }
 
-    /// Shortcut to store a user's message in important places:
-    /// in state, and in context.
+    /// Shortcut to store a user's message in important places: in state, and in context
     fn push_user(&mut self, contents: String) {
         self.agent.push_user(contents.clone());
         self.publisher.state.artifacts.push(ChatArtifact::Message { author: String::from("you"), contents },)
     }
     
-    /// Start listening for Events on `self.event_rx`
+    /// Start listening for events.
     pub async fn listen(&mut self) {
-        while let Some(command) = self.event_rx.recv().await {
+        // messages that arrive mid-turn wait here until the turn is over
+        let mut queued: VecDeque<ChatCommand> = VecDeque::new();
+
+        // Unload queued commands
+        while let Some(command) = match queued.pop_front() {
+            Some(command) => Some(command),
+            None => self.event_rx.recv().await,
+        } {
             match command {
                 ChatCommand::Message(contents) => {
                     // immediately push the user message to state, and to context
                     self.push_user(contents);
 
-                    // todo: extract into relevant helpers if we evaluate that this is needed
                     let (tx, mut rx) = mpsc::unbounded_channel::<AgentDelta>();
 
-                    let Self { agent: _, event_rx: _, publisher } = self;
+                    // borrow each field separately, so the agent and the handler can run side by side
+                    let Self { agent, event_rx, publisher } = self;
 
-                    // publisher is moved until this task is done
+                    // Handle AgentDelta responses
                     let handler = async {
+                        // todo: organize this,
+                        
+                        // the tool call waiting for an answer, and where to send that answer
+                        let mut pending: Option<(String, oneshot::Sender<bool>)> = None;
                         publisher.send_state().await;
-                        while let Some(delta) = rx.recv().await {
-                            let artifact = match delta {
-                                AgentDelta::Message { contents } => ChatArtifact::Message { author: String::from("indium"), contents },
-                                AgentDelta::ToolUse { name, input, output } => ChatArtifact::ToolUse { name, input, output },
-                            };
-                            publisher.state.artifacts.push(artifact);
-                            publisher.send_state().await;
+                        loop {
+                            tokio::select! {
+                                delta = rx.recv() => {
+                                    let Some(delta) = delta else { break }; 
+                                    let artifact = match delta {
+                                        AgentDelta::Message { contents } => ChatArtifact::Message { author: String::from("indium"), contents },
+                                        AgentDelta::ToolUse { name, input, output } => ChatArtifact::ToolUse { name, input, output },
+                                        AgentDelta::ToolRequest { id, name, description, input, reply } => {
+                                            // Tool approval has been requested, mark this in the state
+                                            publisher.state.pending_approval = Some(id.clone());
+                                            pending = Some((id.clone(), reply));
+                                            ChatArtifact::ToolRequest { id, name, description, input }
+                                        }
+                                    };
+                                    publisher.state.artifacts.push(artifact);
+                                    publisher.send_state().await;
+                                }
+                                Some(command) = event_rx.recv() => match command {
+                                    ChatCommand::ToolApproval { call_id, approved } => {
+                                        // if the approval corresponds to the pending call, process it
+                                        if let Some((_, reply)) = pending.take_if(|(id, _)| *id == call_id) {
+                                            let _ = reply.send(approved);
+                                            publisher.state.pending_approval = None;
+                                            publisher.send_state().await;
+                                        }
+                                    }
+                                    message => queued.push_back(message),
+                                }
+                            }
                         }
                     };
 
-                    // self is available here, since we didn't pass the whole thing into the async routine up there
-                    if let Err(e) = tokio::join!(self.agent.agent_loop(tx), handler).0 {
+                    if let Err(e) = tokio::join!(agent.agent_loop(tx), handler).0 {
                         println!("Failed to spawn agent loop and response handler {}", e)
                     }
                 },
-                _ => {
-                    todo!("not implemented")
-                }
+                // No turn is running, there is no tool to approve
+                ChatCommand::ToolApproval { .. } => {}
             }
         }
     }
 }
 
-/// Something the view asks the controller to do.
+/// Something the view asks the controller to do
 pub enum ChatCommand {
     /// A message typed by the user.
     Message(String),
-    // todo
+    /// The user's answer to a `ChatArtifact::ToolRequest`.
     ToolApproval { call_id: String, approved: bool },
 }
 
 #[derive(Clone)]
 pub struct ChatState {
     pub artifacts: Vec<ChatArtifact>,
+    /// Id of the tool call waiting for the user's answer, if there is one.
+    pub pending_approval: Option<String>,
 }
 impl ChatState {
     pub fn new() -> Self {
-        Self { artifacts: vec![] }
+        Self { artifacts: vec![], pending_approval: None }
     }
     pub fn get_artifacts(&self) -> &Vec<ChatArtifact> {
         &self.artifacts
@@ -117,5 +143,6 @@ impl Default for ChatState {
 #[derive(Clone)]
 pub enum ChatArtifact {
     Message { author: String, contents: String },
-    ToolUse { name: String, input: String, output: String, }
+    ToolUse { name: String, input: String, output: String, },
+    ToolRequest { id: String, name: String, description: String, input: String }
 }

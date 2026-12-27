@@ -1,6 +1,6 @@
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// A boxed future that cannot be moved in memory
 /// We can specify this as the return type for non-async functions,
@@ -95,7 +95,7 @@ pub struct AgentToolCall {
 
 pub trait ToolExecutor: Send {
     /// Delegate a tool call to the respective tool, pass on the Future, not trying to unwrap it here.
-    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a [Arc<dyn AgentTool>]) -> BoxFuture<'a, String>;
+    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a [Arc<dyn AgentTool>], tx: mpsc::UnboundedSender<AgentDelta>) -> BoxFuture<'a, String>;
 }
 
 /// The actual call to the function
@@ -155,6 +155,8 @@ pub trait AgentExecutor {
 pub enum AgentDelta {
     Message { contents: String },
     ToolUse { name: String, input: String, output: String },
+    /// Asks permission to run a tool. The executor waits until `reply` is answered or dropped.
+    ToolRequest { id: String, name: String, description: String, input: String, reply: oneshot::Sender<bool> }
 }
 
 pub struct AgentConfig {

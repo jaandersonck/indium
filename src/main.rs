@@ -1,9 +1,9 @@
 use indium::agent::ChatAgent;
 use indium::view::sterm::SimpleTerminalChatView;
 use indium::controller::{ChatController};
-use indium::or::OpenRouterAgentDataAccess;
+use indium::adapter::or::OpenRouterAgentDataAccess;
 use std::sync::Arc;
-use indium::tools::{ExaSearch, Shell};
+use indium::tool::{ExaSearch, Shell};
 use dotenv::dotenv;
 
 #[tokio::main]
@@ -22,12 +22,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 
     let (mut chat_controller, event_tx, state_rx) = ChatController::new(chat_agent);
-    let mut chat_view = SimpleTerminalChatView::new(state_rx);
+    let (mut chat_view, line_tx) = SimpleTerminalChatView::new(event_tx, state_rx);
 
     // input blocks while waiting for the user, so it gets its own thread
-    std::thread::spawn(move || SimpleTerminalChatView::run(event_tx));
+    // run is an associated method, so we don't have to worry about transferring
+    // ownership of self. note that this is why we need to communicate with
+    // the rest of the view using the line channel.
+    std::thread::spawn(move || SimpleTerminalChatView::run(line_tx));
 
-    tokio::join!(chat_controller.listen(), chat_view.listen());
+    // the view stops when input is closed (Ctrl-D), which ends the program
+    tokio::select! {
+        _ = chat_controller.listen() => {}
+        _ = chat_view.listen() => {}
+    }
 
     Ok(())
 }

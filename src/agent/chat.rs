@@ -97,7 +97,7 @@ impl ChatAgent {
                 // and their results follow that order. in the future, functionality
                 // like parallel tool calls, long running tool calls, etc
                 // could be implemented using this asynchronous architecture. 
-                let out = self.tool_executor.execute(&call, &self.tools).await;
+                let out = self.tool_executor.execute(&call, &self.tools, tx.clone()).await;
                 
                 let delta = AgentDelta::ToolUse {
                     name: call.function.name.to_owned(),

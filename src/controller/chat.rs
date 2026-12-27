@@ -14,7 +14,9 @@ pub struct StatePublisher {
 }
 impl StatePublisher {
     async fn send_state(&mut self) {
-        self.tx.send(self.state.clone());
+        if let Err(e) = self.tx.send(self.state.clone()) {
+            println!("Issue transmitting state {}", e)
+        }
     }
 }
 pub struct ChatController {
@@ -74,7 +76,9 @@ impl ChatController {
                     };
 
                     // self is available here, since we didn't pass the whole thing into the async routine up there
-                    tokio::join!(self.agent.agent_loop(tx), handler);
+                    if let Err(e) = tokio::join!(self.agent.agent_loop(tx), handler).0 {
+                        println!("Failed to spawn agent loop and response handler {}", e)
+                    }
                 },
                 _ => {
                     todo!("not implemented")
@@ -102,6 +106,11 @@ impl ChatState {
     }
     pub fn get_artifacts(&self) -> &Vec<ChatArtifact> {
         &self.artifacts
+    }
+}
+impl Default for ChatState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

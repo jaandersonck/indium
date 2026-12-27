@@ -57,13 +57,13 @@ impl AgentTool for Shell {
                 proc.arg(flag).arg(args.command);
                 
                 match proc.output() {
-                    Ok(out) => return json!({
+                    Ok(out) => json!({
                         // None (-> null) if the process was killed by a signal; unwrap would panic here.
                         "code": out.status.code(),
                         "stdout": String::from_utf8_lossy(&out.stdout),
                         "stderr": String::from_utf8_lossy(&out.stderr),
                     }).to_string(),
-                    Err(e) => return json!({"error": e.to_string()}).to_string(),
+                    Err(e) => json!({"error": e.to_string()}).to_string(),
                 }
             }
         )

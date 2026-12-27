@@ -151,15 +151,10 @@ pub trait AgentExecutor {
     // placeholder: send the message, and populate the 'frontend' 
     // fn start_turn(message: AgentMessage);
 }
-pub struct ToolDelta {
-    pub name: String,
-    pub input: String,
-    pub output: String,
-}
-
-pub struct AgentDelta {
-    pub message: Option<String>,
-    pub tool: Option<ToolDelta>,
+/// One piece of output from the agent loop.
+pub enum AgentDelta {
+    Message { contents: String },
+    ToolUse { name: String, input: String, output: String },
 }
 
 pub struct AgentConfig {

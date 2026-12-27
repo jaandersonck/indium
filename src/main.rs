@@ -1,8 +1,7 @@
 use indium::agent::ChatAgent;
 use indium::view::sterm::SimpleTerminalChatView;
-use indium::controller::{ChatArtifact, ChatController, ChatState};
+use indium::controller::{ChatController};
 use indium::or::OpenRouterAgentDataAccess;
-use tokio::sync::mpsc;
 use std::sync::Arc;
 use indium::tools::{ExaSearch, Shell};
 use dotenv::dotenv;

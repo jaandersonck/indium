@@ -95,7 +95,7 @@ pub struct AgentToolCall {
 
 pub trait ToolExecutor: Send {
     /// Delegate a tool call to the respective tool, pass on the Future, not trying to unwrap it here.
-    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a Vec<Arc<dyn AgentTool>>) -> BoxFuture<'a, String>;
+    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a [Arc<dyn AgentTool>]) -> BoxFuture<'a, String>;
 }
 
 /// The actual call to the function

@@ -1,6 +1,6 @@
-pub mod or;
+pub mod adapter;
 pub mod agent;
-pub mod tools;
+pub mod tool;
 pub mod types;
 pub mod controller;
 pub mod view;

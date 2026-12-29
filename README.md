@@ -1,21 +1,15 @@
 # indium
-indium is a lightweight agent harness written in Rust.
+Indium is an agent harness/programmatic interface for creating agents. The primary application of this interface
+in this repository is an interactive TUI.
 
-the goal is to make a programmatic interface for creating agents, and the primary product is a tui coding agent.
-
-## design
-i took a software design course in my second year (csc207 @ uoft) which teaches solid principles, clean architecture
-and design patterns in java. there are things i like about clean architecture, and things i think are excessive. 
-nonetheless, it was an opportunity to learn some important ideas of design. i've been drawn
-to a slightly simpler approach that's growing to resemble model view controller, working within rust's rules.
-
-at a high level, **View**, **Controller** and **Agent** work together to form the user interface. they all communicate
-via channels, rather than delegation (which solves the issue of ownership / multiple mutable references). 
+## Design
+indium is under active development, and design decisions are still being made. Currently, indium works effectively
+through Agent/View/Controller to interact with the user. These different parts communicate primarily via channels,
+rather than delegation we'd maybe see in other languages, to solve the issue of ownership/multiple mutable references.
 
 ## features
-indium currently has a builtin shell tool, and web search with exa.ai
-
-tools can be designed and injected with minimal overhead, see above mentioned tools' implementations in tools.rs
+Tools can be defined and injected with minimal overhead for developmenrt of agents. For the TUI, the two available tools
+are `Shell` and `ExaSearch`.
 
 ## running on your machine
 populate a `.env` file with:

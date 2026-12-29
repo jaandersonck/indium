@@ -44,7 +44,7 @@ pub struct ChatAgent {
 }
 impl ChatAgent {
     /// Initialize a ChatAgent with the default system prompt
-    pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
+    pub fn new(data_access: Box<dyn AgentDataAccess>, tool_executor: Box<dyn ToolExecutor>) -> Self {
         ChatAgent {
             data_access,
             context: vec![
@@ -52,7 +52,7 @@ impl ChatAgent {
             ],
             config: AgentConfig { max_turns: 64 },
             tools: vec![],
-            tool_executor: Box::new(SimpleToolExecutor{}),
+            tool_executor,
         }
     }
 

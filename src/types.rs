@@ -80,7 +80,43 @@ pub trait AgentTool: Send + Sync {
     /// Execute the tool given arguments, with the expectation that they follow `self.parameters`'
     /// formatting. Return a BoxedFuture that will be unwrapped further up. ** rewrite this
     fn execute<'a>(&'a self, arguments: &'a str) -> BoxFuture<'a, String>;
+
+    /// Those that would benefit from tigher-scoped tool permissions
+    /// could decide to implement a non-`None` return type for 
+    /// this method, returning `ToolPolicy` based on the requested action 
+    /// in `tool_call`.
+    /// 
+    /// e.g. shell has an extremely broad scope and an approval
+    /// of one shell use shouldn't mean we automatically approve 
+    /// everything the agent does with shell. Instead, we can define
+    /// more specific patterns of regulation within that tool.
+    /// 
+    /// For other tools that return `None`, we treat them as simple
+    /// enough to classify by their name. 
+    /// 
+    /// e.g. web search can appropriately be approved once.
+    fn get_policy(&self, tool_call: &AgentToolCall) -> Option<ToolPolicy>;
 }
+
+/// A ToolPolicy is a unique way of representing some tool action.
+pub struct ToolPolicy {
+    namespace: String,
+    policy_id: String,
+    comment: Option<String>, 
+}
+impl ToolPolicy {
+    pub fn new(namespace: String, policy_id: String, comment: Option<String>) -> Self {
+        Self {
+            namespace, policy_id, comment
+        }
+    }
+
+    pub fn policy_string(&self) -> String {
+       format!("{}/{}", self.namespace, self.policy_id)
+    }
+}
+
+
 
 /// Representing an agent call to a tool
 /// adapted from the similarly named struct in openrouter-rs
@@ -93,9 +129,9 @@ pub struct AgentToolCall {
     pub index: Option<u32>,
 }
 
-pub trait ToolExecutor: Send {
+pub trait ToolExecutor: Send + Sync {
     /// Delegate a tool call to the respective tool, pass on the Future, not trying to unwrap it here.
-    fn execute<'a>(&'a self, tool_call: &'a AgentToolCall, tools: &'a [Arc<dyn AgentTool>], tx: mpsc::UnboundedSender<AgentDelta>) -> BoxFuture<'a, String>;
+    fn execute<'a>(&'a mut self, tool_call: &'a AgentToolCall, tools: &'a [Arc<dyn AgentTool>], tx: mpsc::UnboundedSender<AgentDelta>) -> BoxFuture<'a, String>;
 }
 
 /// The actual call to the function

@@ -1,4 +1,4 @@
-use indium::agent::ChatAgent;
+use indium::agent::{ChatAgent, SimpleToolGateway, HMToolGatewayStore};
 use indium::view::sterm::SimpleTerminalChatView;
 use indium::controller::{ChatController};
 use indium::adapter::or::OpenRouterAgentDataAccess;
@@ -10,12 +10,15 @@ use dotenv::dotenv;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenv().ok();
 
+    let executor = SimpleToolGateway::new(Box::new(HMToolGatewayStore::new()));
     let mut chat_agent = ChatAgent::new(
         Box::new(
             OpenRouterAgentDataAccess::new(
                 std::env::var("OPENROUTER_API_KEY").unwrap(), 
-                "mistralai/mistral-5-nano").unwrap()
-        )
+                std::env::var("OPENROUTER_MODEL").unwrap().as_str()
+            ).unwrap()
+        ),
+        Box::new(executor)
     );
     chat_agent.add_tool(Arc::new(Shell));
     chat_agent.add_tool(Arc::new(ExaSearch::new(std::env::var("EXA_API_KEY").unwrap())));

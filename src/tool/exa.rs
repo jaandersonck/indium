@@ -87,7 +87,5 @@ impl AgentTool for ExaSearch {
                 Err(e) => json!({"error": e}).to_string(),
             }
         })
-    }
-
-    fn get_policy(&self, _: &AgentToolCall) -> Option<ToolPolicy> { None }
+    }  
 }

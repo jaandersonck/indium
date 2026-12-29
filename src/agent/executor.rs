@@ -10,7 +10,7 @@ impl ToolExecutor for SimpleToolExecutor {
     /// Some upstream function receives and unwraps this future, unwrapping/receipt of the result
     /// does not exist here.
     fn execute<'a>(
-        &'a self,
+        &'a mut self,
         tool_call: &'a AgentToolCall,
         tools: &'a [Arc<dyn AgentTool>],
         tx: mpsc::UnboundedSender<AgentDelta>,

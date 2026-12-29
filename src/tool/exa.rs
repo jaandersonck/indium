@@ -1,4 +1,4 @@
-use crate::types::{AgentTool, BoxFuture};
+use crate::types::{AgentTool, BoxFuture, ToolPolicy, AgentToolCall};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -88,4 +88,6 @@ impl AgentTool for ExaSearch {
             }
         })
     }
+
+    fn get_policy(&self, _: &AgentToolCall) -> Option<ToolPolicy> { None }
 }

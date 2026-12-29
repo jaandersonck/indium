@@ -95,7 +95,7 @@ pub trait AgentTool: Send + Sync {
     /// enough to classify by their name. 
     /// 
     /// e.g. web search can appropriately be approved once.
-    fn get_policy(&self, tool_call: &AgentToolCall) -> Option<ToolPolicy>;
+    fn get_policy(&self, _tool_call: &AgentToolCall) -> Option<ToolPolicy> { None }
 }
 
 /// A ToolPolicy is a unique way of representing some tool action.

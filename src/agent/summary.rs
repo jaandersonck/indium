@@ -1,24 +1,30 @@
 use crate::types::{AgentDataAccess, AgentMessage, Role};
 
-/// Disposable one-turn text manipulation
-pub struct SummaryAgent {
+pub const SUMMARY: &str = "You are a summary agent. Given an input, provide a summary of the operation in 5-8 words. The output should contain this summary only.";
+
+/// Disposable one turn text manipulation
+pub struct EphemeralAgent {
     data_access: Box<dyn AgentDataAccess>,
     context: Vec<AgentMessage>
 }
-impl SummaryAgent {
-    pub fn new(data_access: Box<dyn AgentDataAccess>) -> Self {
+impl EphemeralAgent {
+    /// Initialize a new agent with a preset system prompt.
+    pub fn new(data_access: Box<dyn AgentDataAccess>, system: &str) -> Self {
         Self {
             data_access,
             context: vec![
-                AgentMessage::new(Role::System, "You are a summary agent. Given an input, provide a summary of the given operation in 5-8 words. No other output ever."),
+                AgentMessage::new(Role::System, system.to_string()),
             ]
         }
     }
 
-    pub async fn summary(&mut self, message: String) -> String {
-        self.context.push(AgentMessage::new(Role::User, message));
+    /// Send an ephemeral message and wait for the text of the response. 
+    /// Agent context is not modified.
+    pub async fn execute(&mut self, message: String) -> String {
+        let mut ctx = self.context.clone();
+        ctx.push(AgentMessage::new(Role::User, message));
         
-        let response = self.data_access.commit(self.context.clone()).unwrap().recv().await.unwrap();
+        let response = self.data_access.commit(ctx).unwrap().recv().await.unwrap();
         response.message.content.unwrap()
     }
 }

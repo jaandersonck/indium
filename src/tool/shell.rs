@@ -68,4 +68,9 @@ impl AgentTool for Shell {
             }
         )
     }
+
+    fn get_policy(&self, _: &crate::types::AgentToolCall) -> Option<crate::types::ToolPolicy> {
+        // placeholder; implement more fine-grained tool approval in here.
+        None
+    }
 }

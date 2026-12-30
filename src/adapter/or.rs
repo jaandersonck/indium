@@ -3,12 +3,13 @@ use crate::types::{
     self, AgentDataAccess, AgentError, AgentMessage, AgentResponse, AgentTool, AgentToolCall,
     AgentUsage, FinishReason, FunctionCall,
 };
+use futures_util::StreamExt;
 use openrouter_rs::{
     OpenRouterClient,
     api::chat::{self as or_chat, ChatCompletionRequest},
     types as or,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::mpsc;
 
 impl From<types::Role> for or::Role {
@@ -258,6 +259,119 @@ impl OpenRouterAgentDataAccess {
 
         Ok(())
     }
+
+    /// Like `handle`, but sends the response in pieces as it is generated.
+    ///
+    /// Each partial `AgentResponse` holds only the new text and has a `finish_reason` of `None`.
+    /// The last one has the finish reason, the usage and every complete tool call, but no text.
+    /// If the stream fails, the channel closes without that last response.
+    async fn handle_stream(
+        &self,
+        context: Vec<AgentMessage>,
+        tx: mpsc::UnboundedSender<AgentResponse>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let request = ChatCompletionRequest::builder()
+            .model(&self.model)
+            .messages(context.iter().map(|x| x.clone().into()).collect())
+            .tools(self.tools.iter().map(|b| {
+                let t = b.as_ref();
+                let tool: or::Tool = t.into();
+                tool
+            }))
+            .tool_choice_auto()
+            .build()?;
+
+        let mut stream = self.client.chat().stream(&request).await?;
+
+        let (mut id, mut model) = (String::new(), String::new());
+        let mut finish_reason: Option<FinishReason> = None;
+        let mut usage: Option<AgentUsage> = None;
+        // Keyed by the call's index, since fragments of parallel calls can interleave.
+        let mut tool_calls: BTreeMap<u32, AgentToolCall> = BTreeMap::new();
+
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            id = chunk.id;
+            model = chunk.model;
+            usage = chunk.usage.map(Into::into).or(usage);
+
+            // The chunk that carries usage may have no choices.
+            let Some(or::Choice::Streaming(choice)) = chunk.choices.into_iter().next() else {
+                continue;
+            };
+            if let Some(err) = choice.error {
+                return Err(AgentError::Backend(format!("{err:?}")).into());
+            }
+            // Held back until the stream ends, because usage can arrive after it.
+            finish_reason = choice.finish_reason.map(Into::into).or(finish_reason);
+
+            let delta = choice.delta;
+            for part in delta.tool_calls.unwrap_or_default() {
+                let index = part.index.unwrap_or(0);
+                let call = tool_calls.entry(index).or_insert_with(|| AgentToolCall {
+                    id: String::new(),
+                    type_: String::from("function"),
+                    function: FunctionCall { name: String::new(), arguments: String::new() },
+                    index: Some(index),
+                });
+                // The id and name arrive whole; only the arguments come in pieces.
+                if let Some(id) = part.id {
+                    call.id = id;
+                }
+                if let Some(function) = part.function {
+                    if let Some(name) = function.name {
+                        call.function.name = name;
+                    }
+                    call.function.arguments.push_str(&function.arguments.unwrap_or_default());
+                }
+            }
+
+            let content = delta.content.filter(|text| !text.is_empty());
+            let reasoning = delta
+                .reasoning
+                .or(delta.reasoning_content)
+                .or(delta.reasoning_text)
+                .filter(|text| !text.is_empty());
+            if content.is_none() && reasoning.is_none() {
+                continue;
+            }
+
+            let partial = AgentResponse {
+                id: id.clone(),
+                model: model.clone(),
+                message: AgentMessage {
+                    content,
+                    reasoning,
+                    ..AgentMessage::new(types::Role::Assistant, "")
+                },
+                finish_reason: None,
+                usage: None,
+            };
+            if tx.send(partial).is_err() {
+                return Ok(()); // the caller stopped listening, so stop generating
+            }
+        }
+
+        // Without a finish reason the response was cut off, and its tool calls may be incomplete.
+        let Some(finish_reason) = finish_reason else {
+            return Err(AgentError::Backend("stream ended before the response finished".into()).into());
+        };
+
+        // A closed receiver just means the caller stopped listening.
+        let _ = tx.send(AgentResponse {
+            id,
+            model,
+            message: AgentMessage {
+                content: None,
+                tool_calls: tool_calls.into_values().collect(),
+                ..AgentMessage::new(types::Role::Assistant, "")
+            },
+            finish_reason: Some(finish_reason),
+            usage,
+        });
+
+        Ok(())
+    }
 }
 
 impl AgentDataAccess for OpenRouterAgentDataAccess {
@@ -272,6 +386,21 @@ impl AgentDataAccess for OpenRouterAgentDataAccess {
         let this = self.clone();
         tokio::spawn(async move {
             if let Err(e) = this.handle(context, tx).await {
+                eprintln!("{e}");
+            }
+        });
+        Ok(rx)
+    }
+
+    fn commit_streamed(
+        &mut self,
+        context: Vec<AgentMessage>,
+    ) -> Result<mpsc::UnboundedReceiver<AgentResponse>, Box<dyn std::error::Error>> {
+        let (tx, rx) = mpsc::unbounded_channel::<AgentResponse>();
+
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = this.handle_stream(context, tx).await {
                 eprintln!("{e}");
             }
         });

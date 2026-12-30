@@ -1,9 +1,5 @@
-use super::executor::SimpleToolExecutor;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool,
-    AgentToolCall,
-    Role::{self, Assistant},
-    ToolExecutor,
+    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool, AgentToolCall, FinishReason, Role::{self, Assistant}, ToolExecutor,
 };
 use std::{error::Error, sync::Arc};
 use tokio::sync::mpsc;
@@ -151,11 +147,41 @@ impl ChatAgent {
         delta_tx: mpsc::UnboundedSender<AgentDelta>,
     ) -> Result<bool, Box<dyn Error>> {
         let mut partial_messages: Vec<AgentMessage> = vec![];
-        let mut finished = false;
+        let mut stream_finish_reason: Option<FinishReason> = None;
 
         while let Some(response) = stream_rx.recv().await {            
             partial_messages.push(response.message.clone());
 
+            // the text is complete, so say so before any tools run
+            if response.finish_reason.is_some() && delta_tx.send(AgentDelta::Finish).is_err() {
+                return Err("Failed to transmit deltas over channel".into());
+            }
+
+            if let Some(content) = &response.message.content
+                && let Err(e) = delta_tx.send(AgentDelta::PartialMessage {
+                    contents: content.to_owned(),
+                })
+            {
+                return Err(format!(
+                    "Failed to transmit deltas over channel {}",
+                    e.source().unwrap()
+                )
+                .into());
+            }
+
+            // Since one stream corresponds to one response by design, the finish reason of this
+            // response is the only one and the reason why the loop ends. 
+            if let Some(finish_reason) = response.finish_reason && let Some(mut assembled_message) = message_from_parts(&partial_messages) {
+                assembled_message.tool_calls = vec![];
+                assembled_message.role = Assistant;
+
+                self.context.push(assembled_message);
+
+                // A call that finished because of ToolCalls warrants a response from
+                // the tool executor. Otherwise, control goes back to the user.
+                stream_finish_reason = Some(finish_reason);
+            }
+            
             if !response.message.tool_calls.is_empty() {
                 self.context.push(AgentMessage {
                     // we risk posting content and reasoning twice? 
@@ -176,37 +202,20 @@ impl ChatAgent {
                     );
                 }
             }
+        }
 
-            if let Some(content) = &response.message.content
-                && let Err(e) = delta_tx.send(AgentDelta::PartialMessage {
-                    contents: content.to_owned(),
-                })
-            {
-                return Err(format!(
-                    "Failed to transmit deltas over channel {}",
-                    e.source().unwrap()
-                )
-                .into());
-            }
-
-            // in one streamed response, we should get one finishreason,
-            // with the assumption (built into our api) that there's only
-            // one choice.
-            if let Some(_) = response.finish_reason
-                && let Some(mut assembled_message) = message_from_parts(&partial_messages)
-            {
-                assembled_message.tool_calls = vec![];
-                assembled_message.role = Assistant;
-
-                self.context.push(assembled_message);
-
-                // Tools could be a reason for finishing, and we want to respond to those.
-                // Otherwise, we're in a valid position to stop - an assistant message
-                // awaiting action from the user.
-                if response.message.tool_calls.is_empty() { finished = true }
+        match stream_finish_reason {
+            Some(f) => {
+                if f == FinishReason::ToolCalls {
+                    // If the stream stopped because of tool calls, we need to send
+                    // a response thus we need to continue
+                    Ok(false)
+                } else { Ok(true) }
+            }, 
+            None => {
+                Err("stream ended without a finish reason".into())
             }
         }
-        Ok(finished)
     }
 
     async fn handle_tools(

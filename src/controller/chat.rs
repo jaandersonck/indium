@@ -7,6 +7,34 @@ pub struct StatePublisher {
     tx: UnboundedSender<ChatState>,
 }
 impl StatePublisher {
+    /// Add an artifact to the state, first collapsing the last streamed message if it is finished.
+    fn push(&mut self, artifact: ChatArtifact) {
+        self.collapse_partials();
+        self.state.artifacts.push(artifact);
+    }
+
+    /// If the last artifact is a `Finish`, replace it and the `PartialMessage`s
+    /// directly before it with one `Message`.
+    fn collapse_partials(&mut self) {
+        let artifacts = &mut self.state.artifacts;
+        if artifacts.pop_if(|a| matches!(a, ChatArtifact::Finish)).is_none() { return; }
+
+        let start = artifacts.iter()
+            .rposition(|a| !matches!(a, ChatArtifact::PartialMessage { .. }))
+            .map_or(0, |i| i + 1);
+        let contents: String = artifacts.drain(start..)
+            .filter_map(|a| match a {
+                ChatArtifact::PartialMessage { contents } => Some(contents),
+                _ => None,
+            })
+            .collect();
+
+        // a response with only tool calls finishes without any text
+        if !contents.is_empty() {
+            artifacts.push(ChatArtifact::Message { author: String::from("indium"), contents });
+        }
+    }
+
     async fn send_state(&mut self) {
         if let Err(e) = self.tx.send(self.state.clone()) {
             println!("Issue transmitting state {}", e)
@@ -39,7 +67,7 @@ impl ChatController {
     /// Shortcut to store a user's message in important places: in state, and in context
     fn push_user(&mut self, contents: String) {
         self.agent.push_user(contents.clone());
-        self.publisher.state.artifacts.push(ChatArtifact::Message { author: String::from("you"), contents },)
+        self.publisher.push(ChatArtifact::Message { author: String::from("you"), contents })
     }
     
     /// Start listening for events.
@@ -74,6 +102,7 @@ impl ChatController {
                                 delta = rx.recv() => {
                                     let Some(delta) = delta else { break }; 
                                     let artifact = match delta {
+                                        // Non streaming artifacts
                                         AgentDelta::Message { contents } => ChatArtifact::Message { author: String::from("indium"), contents },
                                         AgentDelta::ToolUse { name, input, output } => ChatArtifact::ToolUse { name, input, output },
                                         AgentDelta::ToolRequest { id, name, description, input, reply } => {
@@ -81,9 +110,12 @@ impl ChatController {
                                             publisher.state.pending_approval = Some(id.clone());
                                             pending = Some((id.clone(), reply));
                                             ChatArtifact::ToolRequest { id, name, description, input }
-                                        }
+                                        },
+                                        // Streaming artifacts
+                                        AgentDelta::PartialMessage { contents } => ChatArtifact::PartialMessage { contents },
+                                        AgentDelta::Finish => ChatArtifact::Finish,
                                     };
-                                    publisher.state.artifacts.push(artifact);
+                                    publisher.push(artifact);
                                     publisher.send_state().await;
                                 }
                                 Some(command) = event_rx.recv() => match command {
@@ -101,7 +133,7 @@ impl ChatController {
                         }
                     };
 
-                    if let Err(e) = tokio::join!(agent.agent_loop(tx), handler).0 {
+                    if let Err(e) = tokio::join!(agent.agent_loop_streamed(tx), handler).0 {
                         println!("Failed to spawn agent loop and response handler {}", e)
                     }
                 },
@@ -143,6 +175,10 @@ impl Default for ChatState {
 #[derive(Clone)]
 pub enum ChatArtifact {
     Message { author: String, contents: String },
+    /// A piece of a message that is still being streamed.
+    PartialMessage { contents: String },
+    /// Marks the end of the `PartialMessage`s before it.
+    Finish,
     ToolUse { name: String, input: String, output: String, },
     ToolRequest { id: String, name: String, description: String, input: String }
 }

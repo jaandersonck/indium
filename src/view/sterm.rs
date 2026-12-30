@@ -7,7 +7,7 @@ use crossterm::{
     cursor::MoveTo,
     style::{Stylize}
 };
-use std::io::{stdin, stdout};
+use std::io::{Write, stdin, stdout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// SimpleTerminalChatView displays a chat thread
@@ -70,8 +70,15 @@ impl SimpleTerminalChatView {
     /// Render the current state
     fn draw(&self) {
         let _ = execute!(stdout(), Clear(ClearType::All), MoveTo(0, 0));
+        let mut streaming = false; // whether we're partway through a streamed message
         for artifact in self.state.get_artifacts() {
             match artifact {
+                ChatArtifact::PartialMessage { contents } => {
+                    if !streaming { print!("{}: ", "indium".cyan()); }
+                    streaming = true;
+                    print!("{contents}");
+                }
+                ChatArtifact::Finish => println!(),
                 ChatArtifact::Message { author, contents } => println!("{}: {}", author.as_str().cyan(), contents),
                 ChatArtifact::ToolUse { name, input, .. } => println!("{} {} {}", "Tool use:".yellow(), name, input),
                 ChatArtifact::ToolRequest { id, name, input, .. } => {
@@ -82,6 +89,8 @@ impl SimpleTerminalChatView {
                 }
             }
         }
+        // stdout holds back unfinished lines, which is what partial messages are
+        let _ = stdout().flush();
     }
 
     /// Read lines from the user and communicate them to `listen` through a channel.

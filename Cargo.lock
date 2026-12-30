@@ -691,6 +691,7 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "dotenv",
+ "futures-util",
  "openrouter-rs",
  "reqwest",
  "schemars",

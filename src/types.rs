@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -37,7 +38,7 @@ impl std::error::Error for AgentError {}
 
 /// One entry in the conversation context.
 /// adapted from openrouter-rs `api::chat::Message`, keeping only what the agent loop needs
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AgentMessage {
     pub role: Role,
     /// `None` is meaningful: assistant messages that only carry tool calls have null content.
@@ -120,7 +121,7 @@ impl ToolPolicy {
 
 /// Representing an agent call to a tool
 /// adapted from the similarly named struct in openrouter-rs
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AgentToolCall {
     pub id: String,
     /// Always "function" according to the TS type; some providers omit it.
@@ -137,7 +138,7 @@ pub trait ToolExecutor: Send + Sync {
 /// The actual call to the function
 /// ie we have a tool called Shell, the name here is the name of the tool and the arguments are what's passed on
 /// adapted from the similarly named struct in openrouter-rs
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FunctionCall {
     pub name: String,
     pub arguments: String,
@@ -145,7 +146,7 @@ pub struct FunctionCall {
 
 /// Why the model stopped generating.
 /// adapted from openrouter-rs `FinishReason`
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum FinishReason {
     Stop,
     ToolCalls,
@@ -156,7 +157,7 @@ pub enum FinishReason {
 }
 
 /// Token accounting for one completion.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct AgentUsage {
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -165,7 +166,7 @@ pub struct AgentUsage {
 }
 
 /// One complete model turn: the assistant message plus metadata about how it ended.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AgentResponse {
     pub id: String,
     pub model: String,
@@ -182,6 +183,9 @@ impl AgentResponse {
 pub trait AgentDataAccess: Send {
     fn commit(&mut self, context: Vec<AgentMessage>) -> Result<mpsc::UnboundedReceiver<AgentResponse>, Box<dyn std::error::Error>>;
     fn add_tool(&mut self, tool: Arc<dyn AgentTool>);
+    fn commit_streamed(&mut self, _context: Vec<AgentMessage>) -> Result<mpsc::UnboundedReceiver<AgentResponse>, Box<dyn std::error::Error>> {
+        todo!("streamed commit not implemented")
+    }
 }
 pub trait AgentExecutor {
     // placeholder: send the message, and populate the 'frontend' 
@@ -189,7 +193,12 @@ pub trait AgentExecutor {
 }
 /// One piece of output from the agent loop.
 pub enum AgentDelta {
-    Message { contents: String },
+    // Indication that we're at the end of a message stream
+    Finish,
+    // Partial message as received in streaming case
+    PartialMessage { contents: String },
+    // Message as received in non-streaming case
+    Message { contents: String }, 
     ToolUse { name: String, input: String, output: String },
     /// Asks permission to run a tool. The executor waits until `reply` is answered or dropped.
     ToolRequest { id: String, name: String, description: String, input: String, reply: oneshot::Sender<bool> }
@@ -199,7 +208,7 @@ pub struct AgentConfig {
     pub max_turns: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Role {
     System,
     Developer,

@@ -1,10 +1,12 @@
 use super::executor::SimpleToolExecutor;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentTool, Role,
+    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool,
+    AgentToolCall,
+    Role::{self, Assistant},
     ToolExecutor,
 };
 use std::{error::Error, sync::Arc};
-use tokio::{sync::mpsc};
+use tokio::sync::mpsc;
 
 const CODING_AGENT_SYSTEM: &str = "\
 You are a coding agent working in the user's terminal. Carry each request through to a finished, \
@@ -34,22 +36,49 @@ not render markdown.
 - Give the URL for any claim that came from a search result.
 - Never invent output, file contents, or sources. Say what you have not verified.";
 
+/// Compile a complete AgentMessage from a collection of AgentMessage
+/// accumulated from a stream. Assuming that `content` and `reasoning`
+/// are the only streamed content, and that eveyrthing else is consistent from
+/// the first message in the stream.
+fn message_from_parts(partials: &[AgentMessage]) -> Option<AgentMessage> {
+    if partials.is_empty() {
+        None
+    } else {
+        let (mut content, mut reasoning) = (String::new(), String::new());
+
+        let mut agent_message = partials[0].clone();
+
+        for part in partials {
+            let part = part.clone();
+
+            content.push_str(part.content.unwrap_or("".to_string()).as_str());
+            reasoning.push_str(part.reasoning.unwrap_or("".to_string()).as_str());
+        }
+
+        agent_message.content = Some(content);
+        agent_message.reasoning = Some(reasoning);
+
+        Some(agent_message)
+    }
+}
+
 /// Agent with a tool loop, for interaction with the user
 pub struct ChatAgent {
     data_access: Box<dyn AgentDataAccess>,
     context: Vec<AgentMessage>,
     config: AgentConfig,
     tools: Vec<Arc<dyn AgentTool>>,
-    tool_executor: Box<dyn ToolExecutor>
+    tool_executor: Box<dyn ToolExecutor>,
 }
 impl ChatAgent {
     /// Initialize a ChatAgent with the default system prompt
-    pub fn new(data_access: Box<dyn AgentDataAccess>, tool_executor: Box<dyn ToolExecutor>) -> Self {
+    pub fn new(
+        data_access: Box<dyn AgentDataAccess>,
+        tool_executor: Box<dyn ToolExecutor>,
+    ) -> Self {
         ChatAgent {
             data_access,
-            context: vec![
-                AgentMessage::new(Role::System, CODING_AGENT_SYSTEM)
-            ],
+            context: vec![AgentMessage::new(Role::System, CODING_AGENT_SYSTEM)],
             config: AgentConfig { max_turns: 64 },
             tools: vec![],
             tool_executor,
@@ -63,61 +92,179 @@ impl ChatAgent {
         self.tools.push(tool.clone());
         self.data_access.add_tool(tool.clone());
     }
-    
-    /// Run the agent loop with the current context. 
+
+    /// Run the agent loop with the current context.
     /// Send `AgentDelta`s through `tx`. `AgentDelta` is
     /// the output boundary datatype for responses.
-    /// 
+    ///
     /// Assumption:
     /// Latest message in the stack prompts a response, i.e. is not an Assistant message
-    pub async fn agent_loop(&mut self, tx: mpsc::UnboundedSender<AgentDelta>) -> Result<(), Box<dyn Error>> {
+    pub async fn agent_loop(
+        &mut self,
+        tx: mpsc::UnboundedSender<AgentDelta>,
+    ) -> Result<(), Box<dyn Error>> {
         for _ in 0..self.config.max_turns {
-            let response = self.data_access.commit(self.context.clone()).unwrap().recv().await.unwrap();
+            let response = self
+                .data_access
+                .commit(self.context.clone())
+                .unwrap()
+                .recv()
+                .await
+                .unwrap();
             let message = &response.message;
 
             // the assistant turn (including its tool_calls) must be in context before the tool results
             self.context.push(message.clone());
 
             // If there's message content, send it.
-            if  let Some(c) = &message.content && 
-                let Err(e) = tx.send(AgentDelta::Message { contents: c.clone() }) {
-                return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
+            if let Some(c) = &message.content
+                && let Err(e) = tx.send(AgentDelta::Message {
+                    contents: c.clone(),
+                })
+            {
+                return Err(format!(
+                    "Failed to transmit deltas over channel {}",
+                    e.source().unwrap()
+                )
+                .into());
             }
 
             let tool_calls = response.message.tool_calls;
             if tool_calls.is_empty() {
                 // Channel closes here
-                return Ok(())
+                return Ok(());
             }
 
-            // dispatch every tool call before the next commit
-            for call in tool_calls {
-                // note; even though this is asynchronous, it is still blocking as before.
-                // for now, this is logical, since we expect that tools execute linearly
-                // and their results follow that order. in the future, functionality
-                // like parallel tool calls, long running tool calls, etc
-                // could be implemented using this asynchronous architecture. 
-                let out = self.tool_executor.execute(&call, &self.tools, tx.clone()).await;
-                
-                let delta = AgentDelta::ToolUse {
-                    name: call.function.name.to_owned(),
-                    input: call.function.arguments.to_owned(),
-                    output: out.clone(),
-                };
-
-
-                if let Err(e) = tx.send(delta) {
-                    return Err(format!("Failed to transmit deltas over channel {}", e.source().unwrap()).into())
-                }
-
-                self.context.push(AgentMessage::tool_response(&call, out));
-            }
-            // calls and their responses will be committed in the next iteration, giving opportunity for 
+            self.handle_tools(tx.clone(), &tool_calls).await;
+            // calls and their responses will be committed in the next iteration, giving opportunity for
             // reaction to these responses, or handing control back to the user
         }
         Err("Exceeded turn limit before answering.".into())
     }
-    
+
+    /// Handle the streaming case for a backend, receving a full response by compiling partial AgentResponses.
+    /// We assume that our backend is accumulating tool calls for us, which informs some of the design of this
+    /// function.
+    async fn handle_stream(
+        &mut self,
+        mut stream_rx: mpsc::UnboundedReceiver<AgentResponse>,
+        delta_tx: mpsc::UnboundedSender<AgentDelta>,
+    ) -> Result<bool, Box<dyn Error>> {
+        let mut partial_messages: Vec<AgentMessage> = vec![];
+        let mut finished = false;
+
+        while let Some(response) = stream_rx.recv().await {            
+            partial_messages.push(response.message.clone());
+
+            if !response.message.tool_calls.is_empty() {
+                self.context.push(AgentMessage {
+                    // we risk posting content and reasoning twice? 
+                    content: response.message.content.clone(),
+                    reasoning: response.message.reasoning.clone(),
+                    tool_calls: response.message.tool_calls.clone(),
+                    ..AgentMessage::new(Assistant, "")
+                });
+
+                // note this could be an issue if we push the response to context
+                // before the request was pushed to context?
+                if let Err(e) = self
+                    .handle_tools(delta_tx.clone(), &response.message.tool_calls)
+                    .await
+                {
+                    return Err(
+                        format!("Failed to dispatch tool calls {}", e.source().unwrap()).into(),
+                    );
+                }
+            }
+
+            if let Some(content) = &response.message.content
+                && let Err(e) = delta_tx.send(AgentDelta::PartialMessage {
+                    contents: content.to_owned(),
+                })
+            {
+                return Err(format!(
+                    "Failed to transmit deltas over channel {}",
+                    e.source().unwrap()
+                )
+                .into());
+            }
+
+            // in one streamed response, we should get one finishreason,
+            // with the assumption (built into our api) that there's only
+            // one choice.
+            if let Some(_) = response.finish_reason
+                && let Some(mut assembled_message) = message_from_parts(&partial_messages)
+            {
+                assembled_message.tool_calls = vec![];
+                assembled_message.role = Assistant;
+
+                self.context.push(assembled_message);
+
+                // Tools could be a reason for finishing, and we want to respond to those.
+                // Otherwise, we're in a valid position to stop - an assistant message
+                // awaiting action from the user.
+                if response.message.tool_calls.is_empty() { finished = true }
+            }
+        }
+        Ok(finished)
+    }
+
+    async fn handle_tools(
+        &mut self,
+        tx: mpsc::UnboundedSender<AgentDelta>,
+        calls: &[AgentToolCall],
+    ) -> Result<(), Box<dyn Error>> {
+        // dispatch every tool call before the next commit
+        for call in calls {
+            // note; even though this is asynchronous, it is still blocking as before.
+            // for now, this is logical, since we expect that tools execute linearly
+            // and their results follow that order. in the future, functionality
+            // like parallel tool calls, long running tool calls, etc
+            // could be implemented using this asynchronous architecture.
+            let out = self
+                .tool_executor
+                .execute(call, &self.tools, tx.clone())
+                .await;
+
+            let delta = AgentDelta::ToolUse {
+                name: call.function.name.to_owned(),
+                input: call.function.arguments.to_owned(),
+                output: out.clone(),
+            };
+
+            if let Err(e) = tx.send(delta) {
+                return Err(format!(
+                    "Failed to transmit deltas over channel {}",
+                    e.source().unwrap()
+                )
+                .into());
+            }
+
+            self.context.push(AgentMessage::tool_response(call, out));
+        }
+        Ok(())
+    }
+
+    /// Streamed agent loop
+    pub async fn agent_loop_streamed(
+        &mut self,
+        tx: mpsc::UnboundedSender<AgentDelta>,
+    ) -> Result<(), Box<dyn Error>> {
+        for _ in 0..self.config.max_turns {
+            let response_rx = self
+                .data_access
+                .commit_streamed(self.context.clone())
+                .unwrap();
+
+            let res = self.handle_stream(response_rx, tx.clone()).await?;
+            
+            if res {
+                return Ok(());
+            }
+        }
+        Err("Exceeded turn limit before answering.".into())
+    }
+
     /// Push a User message to the context stack without committing.
     pub fn push_user(&mut self, message: String) {
         self.context.push(AgentMessage::new(Role::User, message));

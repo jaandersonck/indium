@@ -3,7 +3,11 @@ name = "indium"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["crates/valuetree"]
+
 [dependencies]
+valuetree = { path = "crates/valuetree" }
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros"] }
 openrouter-rs = "0.26.1"
 dotenv = "0.15.0"

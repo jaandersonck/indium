@@ -1,6 +1,12 @@
+use crate::config::Config;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool, AgentToolCall, FinishReason, Role::{self, Assistant}, ToolExecutor,
+    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool,
+    AgentToolCall, FinishReason,
+    Role::{self, Assistant},
+    ToolExecutor,
 };
+use serde::{Deserialize, Serialize};
+use schemars::JsonSchema;
 use std::{error::Error, sync::Arc};
 use tokio::sync::mpsc;
 
@@ -58,11 +64,28 @@ fn message_from_parts(partials: &[AgentMessage]) -> Option<AgentMessage> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChatAgentConfig {
+    /// Maximum model turns before the agent gives up.
+    pub max_turns: u32
+}
+impl Default for ChatAgentConfig {
+    fn default() -> Self {
+        Self {
+            max_turns: 64,
+        }
+    }
+}
+impl Config for ChatAgentConfig {
+    const KEY: &'static str = "agent.chat";
+}
+
 /// Agent with a tool loop, for interaction with the user
 pub struct ChatAgent {
     data_access: Box<dyn AgentDataAccess>,
     context: Vec<AgentMessage>,
-    config: AgentConfig,
+    config: ChatAgentConfig,
     tools: Vec<Arc<dyn AgentTool>>,
     tool_executor: Box<dyn ToolExecutor>,
 }
@@ -71,11 +94,12 @@ impl ChatAgent {
     pub fn new(
         data_access: Box<dyn AgentDataAccess>,
         tool_executor: Box<dyn ToolExecutor>,
+        config: Option<ChatAgentConfig>,
     ) -> Self {
         ChatAgent {
             data_access,
             context: vec![AgentMessage::new(Role::System, CODING_AGENT_SYSTEM)],
-            config: AgentConfig { max_turns: 64 },
+            config: config.unwrap_or_default(),
             tools: vec![],
             tool_executor,
         }
@@ -149,7 +173,7 @@ impl ChatAgent {
         let mut partial_messages: Vec<AgentMessage> = vec![];
         let mut stream_finish_reason: Option<FinishReason> = None;
 
-        while let Some(response) = stream_rx.recv().await {            
+        while let Some(response) = stream_rx.recv().await {
             partial_messages.push(response.message.clone());
 
             // the text is complete, so say so before any tools run
@@ -170,8 +194,10 @@ impl ChatAgent {
             }
 
             // Since one stream corresponds to one response by design, the finish reason of this
-            // response is the only one and the reason why the loop ends. 
-            if let Some(finish_reason) = response.finish_reason && let Some(mut assembled_message) = message_from_parts(&partial_messages) {
+            // response is the only one and the reason why the loop ends.
+            if let Some(finish_reason) = response.finish_reason
+                && let Some(mut assembled_message) = message_from_parts(&partial_messages)
+            {
                 assembled_message.tool_calls = vec![];
                 assembled_message.role = Assistant;
 
@@ -181,10 +207,10 @@ impl ChatAgent {
                 // the tool executor. Otherwise, control goes back to the user.
                 stream_finish_reason = Some(finish_reason);
             }
-            
+
             if !response.message.tool_calls.is_empty() {
                 self.context.push(AgentMessage {
-                    // we risk posting content and reasoning twice? 
+                    // we risk posting content and reasoning twice?
                     content: response.message.content.clone(),
                     reasoning: response.message.reasoning.clone(),
                     tool_calls: response.message.tool_calls.clone(),
@@ -210,11 +236,11 @@ impl ChatAgent {
                     // If the stream stopped because of tool calls, we need to send
                     // a response thus we need to continue
                     Ok(false)
-                } else { Ok(true) }
-            }, 
-            None => {
-                Err("stream ended without a finish reason".into())
+                } else {
+                    Ok(true)
+                }
             }
+            None => Err("stream ended without a finish reason".into()),
         }
     }
 
@@ -266,7 +292,7 @@ impl ChatAgent {
                 .unwrap();
 
             let res = self.handle_stream(response_rx, tx.clone()).await?;
-            
+
             if res {
                 return Ok(());
             }

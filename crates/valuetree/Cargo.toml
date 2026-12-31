@@ -1,0 +1,12 @@
+[package]
+name = "valuetree"
+version = "0.1.0"
+edition = "2024"
+description = "Format-neutral serde value tree: captures any Serialize type and deserializes into any Deserialize type"
+
+[dependencies]
+serde = "1.0.229"
+
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"

@@ -18,7 +18,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::env::var("OPENROUTER_MODEL").unwrap().as_str()
             ).unwrap()
         ),
-        Box::new(executor)
+        Box::new(executor),
+        None
     );
     chat_agent.add_tool(Arc::new(Shell));
     chat_agent.add_tool(Arc::new(ExaSearch::new(std::env::var("EXA_API_KEY").unwrap())));

@@ -11,18 +11,24 @@ use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skill {
-    name: String,
-    description: String,
-    content: String,
+    pub name: String,
+    pub description: String,
+    pub content: String,
+}
+impl Skill {
+    fn get_pointer_block(&self) -> String {
+        format!("<skill><name>{}</name><description>{}</description></skill>", self.name, self.description)
+    }
 }
 
 /// We expect skill formatting as skill-name/SKILL.md
 /// though we get name from the frontmatter
 #[derive(Default, Debug)]
-pub struct SkillManager {
+pub struct SkillStore {
     skill_paths: Vec<PathBuf>,
     skills: HashMap<String, Skill>,
 }
+
 
 /// Read a skill into a skill object
 fn read_skill(text: String) -> Result<Skill, Box<dyn std::error::Error>> {
@@ -111,10 +117,10 @@ fn walk_directory(dir: &PathBuf, max_depth: u32) -> Result<Vec<Skill>, Box<dyn s
     Ok(results)
 }
 
-impl SkillManager {
-    pub fn new(skill_paths: Vec<PathBuf>) -> Self {
+impl SkillStore {
+    pub fn new(skill_paths: &[PathBuf]) -> Self {
         Self {
-            skill_paths,
+            skill_paths: skill_paths.into(),
             ..Self::default()
         }
     }
@@ -127,6 +133,19 @@ impl SkillManager {
             });
         }
         Ok(())
+    }
+
+    pub fn get(&self, skill: &str) -> Option<Skill> {
+        self.skills.get(skill).cloned()
+    }
+
+    pub fn get_pointers(&self) -> String {
+        let mut blocks = String::new();
+        for skill in self.skills.values() {
+            blocks.push_str(skill.get_pointer_block().as_str());
+        }
+
+        format!("<available-skills>{}</available-skills>", blocks)
     }
 }
 
@@ -239,4 +258,57 @@ mod tests {
             read_skill(skill_raw).unwrap_err().to_string()
         )
     }
+
+    fn make_skill(name: &str, description: &str, content: &str) -> Skill {
+        Skill {
+            name: name.to_string(),
+            description: description.to_string(),
+            content: content.to_string(),
+        }
+    }
+
+    /// Build a store directly from skills, bypassing the filesystem.
+    fn store_with(skills: Vec<Skill>) -> SkillStore {
+        SkillStore {
+            skill_paths: vec![],
+            skills: skills.into_iter().map(|s| (s.name.clone(), s)).collect(),
+        }
+    }
+
+    #[test]
+    fn test_pointer_block_format() {
+        let skill = make_skill("sample-skill", "Sample skill", "# title of skill\nfirst line");
+        assert_eq!(
+            skill.get_pointer_block(),
+            "<skill><name>sample-skill</name><description>Sample skill</description></skill>"
+        );
+    }
+
+    #[test]
+    fn test_pointer_block_empty_description() {
+        let skill = make_skill("no-desc", "", "");
+        assert_eq!(
+            skill.get_pointer_block(),
+            "<skill><name>no-desc</name><description></description></skill>"
+        );
+    }
+
+    #[test]
+    fn test_get_pointers_empty_store() {
+        let store = SkillStore::default();
+        assert_eq!(
+            store.get_pointers(),
+            "<available-skills></available-skills>"
+        );
+    }
+
+    #[test]
+    fn test_get_pointers_single_skill() {
+        let store = store_with(vec![make_skill("only-skill", "The only one", "# body")]);
+        assert_eq!(
+            store.get_pointers(),
+            "<available-skills><skill><name>only-skill</name><description>The only one</description></skill></available-skills>"
+        );
+    }
+
 }

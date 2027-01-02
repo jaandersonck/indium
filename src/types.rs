@@ -204,10 +204,6 @@ pub enum AgentDelta {
     ToolRequest { id: String, name: String, description: String, input: String, reply: oneshot::Sender<bool> }
 }
 
-pub struct AgentConfig {
-    pub max_turns: u32,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Role {
     System,

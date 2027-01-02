@@ -4,7 +4,7 @@ mod summary;
 mod gateway;
 pub mod skill;
 
-pub use chat::ChatAgent;
+pub use chat::*;
 pub use summary::{EphemeralAgent, SUMMARY};
 pub use executor::SimpleToolExecutor;
 pub use gateway::{SimpleToolGateway, HMToolGatewayStore};

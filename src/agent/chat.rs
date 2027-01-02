@@ -1,6 +1,6 @@
-use crate::config::Config;
+use crate::config::manager::Config;
 use crate::types::{
-    AgentConfig, AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool,
+    AgentDataAccess, AgentDelta, AgentMessage, AgentResponse, AgentTool,
     AgentToolCall, FinishReason,
     Role::{self, Assistant},
     ToolExecutor,
